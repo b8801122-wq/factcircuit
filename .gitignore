@@ -8,6 +8,10 @@ dist/
 .env
 .env.*
 !.env.example
+.dev.vars
+.wrangler/
+node_modules/
+python_modules/
 private-data/
 
 # Local evidence archives contain full third-party texts, model packets and

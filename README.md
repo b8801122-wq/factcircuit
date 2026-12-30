@@ -383,6 +383,7 @@ Current boundaries are deliberate and visible:
 - [Head-to-head protocol](docs/HEAD_TO_HEAD.md)
 - [News tracing](docs/NEWS_TRACING.md)
 - [Trace adapter API](docs/TRACE_ADAPTER.md)
+- [Cloudflare Workers Remote MCP Server (Streamable HTTP)](docs/CLOUDFLARE_MCP.md)
 - [Evaluation schema](docs/EVALUATION_SCHEMA.md)
 - [Staged validation loop](docs/STAGED_VALIDATION_LOOP.md)
 - [Historical 2023 benchmark contract](docs/HISTORICAL_2023_BENCHMARK.md)

@@ -19,9 +19,14 @@
       "sha256": "fb73c98c81bdf465491488a9cf4ac5f8cfc5ab6932cb30fc665eedfbf5b8fe03"
     },
     {
+      "path": ".github/workflows/deploy-worker.yml",
+      "bytes": 1320,
+      "sha256": "8743d01eec126b55144d70fbdbc5cecda7345056d7fd3f9aaab04538ea5b8a8f"
+    },
+    {
       "path": ".gitignore",
-      "bytes": 2192,
-      "sha256": "9f464eac344b4d5734a26d834c76d38ba961249be30b869405107ef6ca19f763"
+      "bytes": 2243,
+      "sha256": "54e549a16377e15e6b95315e3727855b912075d8d4f848deabc7593fec1646ea"
     },
     {
       "path": "CHANGELOG.md",
@@ -45,8 +50,8 @@
     },
     {
       "path": "README.md",
-      "bytes": 20451,
-      "sha256": "ab5d8d006db74ac42cbc7c4fda4fcca4666284a9e4da0ec4c8db98e4fa71b4ce"
+      "bytes": 20534,
+      "sha256": "c845e3d52ee1beb2e4580aedf6260e9865dd5f517c6cfb20a061f19af36b9a83"
     },
     {
       "path": "SECURITY.md",
@@ -62,6 +67,11 @@
       "path": "docs/ADAPTER_CONTRACT.md",
       "bytes": 8412,
       "sha256": "fd4ee0fac26db37fff0e1df3c90e1ef5ad82d398e67f64bb45e1c10cd070c203"
+    },
+    {
+      "path": "docs/CLOUDFLARE_MCP.md",
+      "bytes": 7690,
+      "sha256": "462f4dcd520152d1aeaaa32ceb31e26b0c5a9f62582f74ec4a307f1abf186207"
     },
     {
       "path": "docs/CODEX_EXECUTION_PLAN.md",
@@ -807,6 +817,11 @@
       "path": "factcircuit/evaluation.py",
       "bytes": 90,
       "sha256": "77e1e64e8c27052874610cc8b72c7a0a97094eb551bc6baff65db9e47a33e43f"
+    },
+    {
+      "path": "factcircuit/mcp_server.py",
+      "bytes": 43696,
+      "sha256": "bc74c2ceee63fe191f38aeff84091bdfecb6be0abc825bf72146f935f5cb96cc"
     },
     {
       "path": "factcircuit/provenance.py",
@@ -3334,6 +3349,11 @@
       "sha256": "8f0751ab42c8aef9665dfcf1607d971bd1f270e4285d8040fe2339bf62136b49"
     },
     {
+      "path": "scripts/build_worker.mjs",
+      "bytes": 1555,
+      "sha256": "24f6cd7a755112022ed8a8794f72ba8907992009dac8601f567dc4646277f26c"
+    },
+    {
       "path": "scripts/configure_local.py",
       "bytes": 1296,
       "sha256": "8b0b57249e331670a16d1c00b1bb7a96e12fc30908566f5136c3ac642f428a2e"
@@ -3454,6 +3474,11 @@
       "sha256": "c71dc00e1e0024bb66f406235bc7d363310a89c586c22a287e353a603c2924f7"
     },
     {
+      "path": "tests/test_mcp_server.py",
+      "bytes": 13496,
+      "sha256": "db78338cab98e3a0b8cec53ddb1160e3092867c99889bd0efa2434fd3a4d4140"
+    },
+    {
       "path": "tests/test_model_runner.py",
       "bytes": 22512,
       "sha256": "77cae625630cd6eba35adc0c5f39f00664066d720c16bcb1572d90e8c3e2dd5f"
@@ -3532,6 +3557,16 @@
       "path": "tests/test_tunnels.py",
       "bytes": 35347,
       "sha256": "ff5d2a172bcde42f0b8393323c1e26c0da750dc64f368c06b9a6d0b486eedacc"
+    },
+    {
+      "path": "worker.py",
+      "bytes": 4642,
+      "sha256": "fb97611e58c7e5b58fa9ab5187d477f9a207bbcd236bc380715b9ea1af83fe37"
+    },
+    {
+      "path": "wrangler.jsonc",
+      "bytes": 1346,
+      "sha256": "c457237e679a751b14c019a997d6c2bf8c56251d0bd028a7439baf948f5544bf"
     }
   ]
 }

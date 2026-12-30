@@ -1,0 +1,60 @@
+{
+  // Cloudflare Workers configuration for the FactCircuit Remote MCP Server.
+  // Endpoint: https://factcircuit-mcp.<account>.workers.dev/mcp
+  "name": "factcircuit-mcp",
+  "main": ".wrangler/worker-src/worker.py",
+  "compatibility_date": "2026-12-30",
+  "compatibility_flags": [
+    "python_workers",
+    "disable_python_external_sdk"
+  ],
+
+  // Stage only worker.py, factcircuit/, and newsverify/ so reports/,
+  // experiments/, tests/, and integrations/ are excluded from uploads.
+  "build": {
+    "command": "node scripts/build_worker.mjs",
+    "watch_dir": [
+      "worker.py",
+      "factcircuit",
+      "newsverify"
+    ]
+  },
+
+  "rules": [
+    {
+      "type": "Data",
+      "globs": [
+        "**/*.json"
+      ],
+      "fallthrough": true
+    }
+  ],
+
+  "python_modules": {
+    "exclude": [
+      "**/*.pyc",
+      "**/__pycache__"
+    ]
+  },
+
+  // Non-secret runtime configuration. Never store secrets here.
+  // To enable Bearer auth later: set AUTH_MODE to "bearer" and run:
+  //   npx wrangler secret put MCP_BEARER_TOKEN
+  "vars": {
+    "AUTH_MODE": "none",
+    "CORS_ALLOWED_ORIGINS": "*",
+    "MAX_REQUEST_BYTES": "1048576"
+  },
+
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

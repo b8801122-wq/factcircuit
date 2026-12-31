@@ -149,6 +149,36 @@ class EarlyRiskTests(unittest.TestCase):
             self.assertEqual(expected, json.loads(output.read_text(encoding="utf-8")))
             self.assertEqual("local", run.call_args.kwargs["tunnel"])
 
+    def test_cjk_sentence_splitting_preserves_exact_offsets(self):
+        cjk_content = (
+            "台灣高鐵公司發布最新公告。該公司並未宣布全面調漲票價！"
+            "官方網站已澄清「網路流傳之漲價表為假訊息」。\n\n"
+            "此外，交通部也指出相關傳言與事實不符？請民眾以官網公告為準。"
+        )
+        cjk_case = {
+            "target": {
+                "id": "cjk-fixture",
+                "text": "台灣高鐵公司並未宣布全面調漲票價。",
+                "as_of": "2026-06-01T00:00:00Z",
+                "source_version_id": "zh:v1",
+            },
+            "materials": [
+                {
+                    "version_id": "zh:v1",
+                    "url": "https://example.invalid/zh-notice",
+                    "issuer": "官方公告",
+                    "available_at": "2026-05-01T00:00:00Z",
+                    "availability_basis": "Archived notice.",
+                    "content": cjk_content,
+                }
+            ],
+        }
+        packet, passages = build_packet(cjk_case)
+        self.assertGreaterEqual(len(passages), 4)
+        self.assertEqual(len(passages), len(packet["origin_passages"]))
+        for passage in passages.values():
+            self.assertEqual(passage.text, cjk_content[passage.start:passage.end])
+
 
 if __name__ == "__main__":
     unittest.main()

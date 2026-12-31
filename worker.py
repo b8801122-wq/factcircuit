@@ -1,36 +1,46 @@
 """Cloudflare Python Worker entrypoint for the FactCircuit remote MCP server.
 
 Exposes the Streamable HTTP endpoint at ``/mcp`` and health check at ``/health``.
+Provides a bounded Web Fetch adapter for Cofacts lookup and URL snapshot capture.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import time
 from urllib.parse import urlsplit
 
+from js import AbortController, Object, fetch as js_fetch
+from pyodide.ffi import to_js
 from workers import Response, WorkerEntrypoint
 
-from factcircuit.mcp_server import handle_http_request
+from factcircuit.mcp_server import handle_http_request_async
+from factcircuit.web_tools import FetchResult
 
 
 def _read_env_config(env: object) -> dict[str, str]:
     """Extract only recognized non-secret vars and optional secret bindings."""
     config: dict[str, str] = {}
-    for key in ("AUTH_MODE", "MCP_BEARER_TOKEN", "CORS_ALLOWED_ORIGINS", "MAX_REQUEST_BYTES"):
+    for key in (
+        "AUTH_MODE",
+        "MCP_BEARER_TOKEN",
+        "CORS_ALLOWED_ORIGINS",
+        "MAX_REQUEST_BYTES",
+        "COFACTS_API_URL",
+    ):
         value = getattr(env, key, None)
         if value is not None:
             config[key] = str(value)
     return config
 
 
-def _extract_headers(request: object) -> dict[str, str]:
-    """Read incoming Web Fetch Headers into a plain Python dictionary."""
+def _extract_headers(source: object) -> dict[str, str]:
+    """Read incoming or outgoing Web Fetch Headers into a plain Python dictionary."""
     result: dict[str, str] = {}
-    headers = getattr(request, "headers", None)
+    headers = getattr(source, "headers", None)
     if headers is None:
         return result
-    # Python Workers exposes JS Headers with .items() or iterable [k, v] pairs.
     if hasattr(headers, "items"):
         for key, value in headers.items():
             result[str(key)] = str(value)
@@ -38,6 +48,95 @@ def _extract_headers(request: object) -> dict[str, str]:
     for entry in headers:
         result[str(entry[0])] = str(entry[1])
     return result
+
+
+async def _read_bounded_body(resp: object, max_bytes: int) -> tuple[bytes, bool]:
+    """Stream response chunks up to max_bytes so large pages never exhaust memory."""
+    body_stream = getattr(resp, "body", None)
+    if body_stream is None:
+        return b"", False
+    reader = body_stream.getReader()
+    chunks: list[bytes] = []
+    total = 0
+    truncated = False
+    try:
+        while True:
+            step = await reader.read()
+            if getattr(step, "done", True):
+                break
+            value = getattr(step, "value", None)
+            if value is None:
+                continue
+            chunk = bytes(value.to_py())
+            remaining = max_bytes - total
+            if len(chunk) > remaining:
+                if remaining > 0:
+                    chunks.append(chunk[:remaining])
+                truncated = True
+                try:
+                    await reader.cancel()
+                except Exception:
+                    pass
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    finally:
+        try:
+            reader.releaseLock()
+        except Exception:
+            pass
+    return b"".join(chunks), truncated
+
+
+async def _workers_fetch(
+    method: str,
+    url: str,
+    headers: dict[str, str],
+    body: bytes | None,
+    timeout: float,
+    max_bytes: int,
+    follow_redirects: bool,
+) -> FetchResult:
+    """Async outbound HTTP fetcher powered by Cloudflare Workers Web Fetch API."""
+    controller = AbortController.new()
+    options: dict[str, object] = {
+        "method": method,
+        "headers": headers,
+        "redirect": "follow" if follow_redirects else "manual",
+        "signal": controller.signal,
+    }
+    if body is not None:
+        options["body"] = body.decode("utf-8")
+
+    js_options = to_js(options, dict_converter=Object.fromEntries)
+    try:
+        resp = await asyncio.wait_for(js_fetch(url, js_options), timeout=timeout)
+        status = int(resp.status)
+        resp_headers = {k.lower(): v for k, v in _extract_headers(resp).items()}
+        final_url = str(getattr(resp, "url", "") or url)
+        if 300 <= status < 400 and not follow_redirects:
+            # Do not read redirect body; cancel stream cleanly to free connections.
+            body_stream = getattr(resp, "body", None)
+            if body_stream is not None:
+                try:
+                    await body_stream.cancel()
+                except Exception:
+                    pass
+            return FetchResult(url=final_url, status=status, headers=resp_headers, body=b"", truncated=False)
+        data, truncated = await asyncio.wait_for(_read_bounded_body(resp, max_bytes), timeout=timeout)
+        return FetchResult(
+            url=final_url,
+            status=status,
+            headers=resp_headers,
+            body=data,
+            truncated=truncated,
+        )
+    except asyncio.TimeoutError:
+        try:
+            controller.abort()
+        except Exception:
+            pass
+        raise RuntimeError(f"Request timed out after {timeout:.1f}s") from None
 
 
 class Default(WorkerEntrypoint):
@@ -78,12 +177,13 @@ class Default(WorkerEntrypoint):
             body = raw_text.encode("utf-8") if raw_text else b""
 
         try:
-            reply = handle_http_request(
+            reply = await handle_http_request_async(
                 method=method,
                 path=path,
                 headers=headers,
                 body=body,
                 env_config=env_config,
+                fetcher=_workers_fetch,
             )
         except Exception as exc:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)

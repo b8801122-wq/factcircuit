@@ -70,8 +70,8 @@
     },
     {
       "path": "docs/CLOUDFLARE_MCP.md",
-      "bytes": 7690,
-      "sha256": "462f4dcd520152d1aeaaa32ceb31e26b0c5a9f62582f74ec4a307f1abf186207"
+      "bytes": 9047,
+      "sha256": "beedde2af844b51435b16ed13b6f5e33b6f62e13d09b55cbd6dc1511d49fff5e"
     },
     {
       "path": "docs/CODEX_EXECUTION_PLAN.md",
@@ -820,8 +820,8 @@
     },
     {
       "path": "factcircuit/mcp_server.py",
-      "bytes": 43696,
-      "sha256": "bc74c2ceee63fe191f38aeff84091bdfecb6be0abc825bf72146f935f5cb96cc"
+      "bytes": 59044,
+      "sha256": "3ab3fc5a154512e4dbf7da8cb9873b2f15c543676505cbb201156c3b2a59e328"
     },
     {
       "path": "factcircuit/provenance.py",
@@ -842,6 +842,11 @@
       "path": "factcircuit/trace_demo.py",
       "bytes": 109,
       "sha256": "2d30e12f03aacfd5420a1b2bff923b03c121c060f5a555b069f9d5522c6153e4"
+    },
+    {
+      "path": "factcircuit/web_tools.py",
+      "bytes": 29842,
+      "sha256": "f20628f07e5033a27e9e2c923260fa2df4be09ac5c2ef4e9a5a76b8e22530d2a"
     },
     {
       "path": "integrations/NEWS_TRACING_IMPORT.json",
@@ -945,8 +950,8 @@
     },
     {
       "path": "newsverify/early_risk.py",
-      "bytes": 11467,
-      "sha256": "9534aaae40f5a08d02059d9935689b6d450da2927bb3bd4b0ef63b4f0d295717"
+      "bytes": 11768,
+      "sha256": "531ce6d56b6de34e157511f48d6bf55d5243ecf313d6f433f4c1345e616d1b7e"
     },
     {
       "path": "newsverify/evaluation.py",
@@ -3405,8 +3410,8 @@
     },
     {
       "path": "tests/test_early_risk.py",
-      "bytes": 7685,
-      "sha256": "c52e8f8ddf5b3b9582e25b0604debad72ecfc2961bbb9d3de4d0cbf6c8502dd9"
+      "bytes": 9048,
+      "sha256": "2a63848836c73ac7faccd83c65be5d6ad87f27e724c9c1d7a181d42df1e08a74"
     },
     {
       "path": "tests/test_evaluation.py",
@@ -3475,8 +3480,8 @@
     },
     {
       "path": "tests/test_mcp_server.py",
-      "bytes": 13496,
-      "sha256": "db78338cab98e3a0b8cec53ddb1160e3092867c99889bd0efa2434fd3a4d4140"
+      "bytes": 25910,
+      "sha256": "916488d1b9344f70765bb48f2d255c66e4cc52ce4cb0a374e7a1f43fdd0270ab"
     },
     {
       "path": "tests/test_model_runner.py",
@@ -3560,8 +3565,8 @@
     },
     {
       "path": "worker.py",
-      "bytes": 4642,
-      "sha256": "fb97611e58c7e5b58fa9ab5187d477f9a207bbcd236bc380715b9ea1af83fe37"
+      "bytes": 8005,
+      "sha256": "31ae9fa9f20a1d5ca4fb171431abb4e4aa8d850fd1ee47d5d9ca63e6a0a1a7ff"
     },
     {
       "path": "wrangler.jsonc",

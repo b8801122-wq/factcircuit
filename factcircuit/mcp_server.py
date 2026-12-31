@@ -7,6 +7,7 @@ tests and inside Cloudflare Python Workers.
 
 from __future__ import annotations
 
+import asyncio
 from dataclasses import dataclass
 import hmac
 from importlib.resources import files
@@ -29,6 +30,13 @@ from newsverify.evaluation import evaluate as run_evaluate
 from newsverify.local import run_local
 from newsverify.trace_demo import run_demo as run_trace_demo
 
+from .web_tools import (
+    AsyncFetcher,
+    DEFAULT_COFACTS_API_URL,
+    cofacts_lookup,
+    fetch_url_snapshot,
+)
+
 SERVER_NAME = "factcircuit-mcp"
 SERVER_TITLE = "FactCircuit Verification MCP Server"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-11-25", "2025-06-18", "2025-03-26")
@@ -36,11 +44,12 @@ DEFAULT_PROTOCOL_VERSION = "2025-06-18"
 DEFAULT_MAX_REQUEST_BYTES = 1024 * 1024  # 1 MiB
 
 SERVER_INSTRUCTIONS = (
-    "FactCircuit provides deterministic, auditable claim-verification tools: "
+    "FactCircuit provides auditable claim-verification tools: deterministic "
     "snapshot provenance replay, bounded policy verification, fixed-target "
-    "evaluation scoring, paired bootstrap comparison, policy benchmarking, and "
-    "cutoff-isolated early-risk packet/invariant validation. None of these tools "
-    "fetch live URLs or call external LLM APIs."
+    "evaluation scoring, paired bootstrap comparison, policy benchmarking, "
+    "cutoff-isolated early-risk packet/invariant validation, plus Cofacts "
+    "community fact-check lookup and SSRF-hardened URL snapshot capture. "
+    "Use prompts 'verify_news_claim' or 'audit_early_risk' for guided workflows."
 )
 
 # JSON-RPC 2.0 error codes
@@ -50,11 +59,18 @@ METHOD_NOT_FOUND = -32601
 INVALID_PARAMS = -32602
 INTERNAL_ERROR = -32603
 
-_READ_ONLY_ANNOTATIONS = {
+_READ_ONLY_LOCAL_ANNOTATIONS = {
     "readOnlyHint": True,
     "destructiveHint": False,
     "idempotentHint": True,
     "openWorldHint": False,
+}
+
+_READ_ONLY_WEB_ANNOTATIONS = {
+    "readOnlyHint": True,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": True,
 }
 
 
@@ -89,7 +105,7 @@ _MATERIAL_SCHEMA: dict[str, Any] = {
     "type": "object",
     "properties": {
         "version_id": {"type": "string", "description": "Unique immutable version ID."},
-        "url": {"type": "string", "description": "Source URL identifier (never fetched)."},
+        "url": {"type": "string", "description": "Source URL identifier."},
         "content": {"type": "string", "description": "Verbatim snapshot text."},
         "retrieved_at": {"type": "string", "description": "ISO-8601 UTC retrieval timestamp."},
         "published_at": {"type": ["string", "null"], "description": "Optional ISO-8601 publish timestamp."},
@@ -172,7 +188,7 @@ TOOLS: list[dict[str, Any]] = [
             "Replay immutable evidence rounds through FactCircuit's provenance harness "
             "with cutoff admission, span/hash audit, and budget enforcement. URLs are never fetched."
         ),
-        "annotations": _READ_ONLY_ANNOTATIONS,
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -235,7 +251,7 @@ TOOLS: list[dict[str, Any]] = [
             "Run the bounded policy verification loop over annotated evidence rounds, "
             "counting independent supporting/contradicting sources with URL deduplication."
         ),
-        "annotations": _READ_ONLY_ANNOTATIONS,
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -290,7 +306,7 @@ TOOLS: list[dict[str, Any]] = [
             "Score fixed-target predictions against adjudicated gold labels, returning "
             "VP, FR, TR, SR, EN, CA, HFAR with 95% Wilson intervals, confusion matrix, and NVScore."
         ),
-        "annotations": _READ_ONLY_ANNOTATIONS,
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -334,7 +350,7 @@ TOOLS: list[dict[str, Any]] = [
             "Run paired event-cluster bootstrap comparison between baseline and candidate "
             "prediction runs under matching declared model/corpus/budget contracts."
         ),
-        "annotations": _READ_ONLY_ANNOTATIONS,
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -384,7 +400,7 @@ TOOLS: list[dict[str, Any]] = [
             "Evaluate a list of annotated policy cases against expected_status, "
             "comparing the multi-round loop against a single-round baseline."
         ),
-        "annotations": _READ_ONLY_ANNOTATIONS,
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -433,10 +449,10 @@ TOOLS: list[dict[str, Any]] = [
         "name": "factcircuit_early_risk",
         "title": "Early-Risk Packet & Invariant Validator",
         "description": (
-            "Build a cutoff-isolated origin passage packet with exact character offsets. "
-            "If assessment is supplied, validate provenance-risk invariants and attach exact spans."
+            "Build a cutoff-isolated origin passage packet (English & CJK) with exact offsets. "
+            "If assessment is supplied, validate provenance-risk invariants and attach spans."
         ),
-        "annotations": _READ_ONLY_ANNOTATIONS,
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -517,13 +533,133 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "factcircuit_cofacts_lookup",
+        "title": "Search Cofacts Fact-Check Database",
+        "description": (
+            "Query Cofacts (Traditional Chinese collaborative fact-check DB) for matching "
+            "rumors/replies and return FactCircuit-ready MaterialVersion snapshots."
+        ),
+        "annotations": _READ_ONLY_WEB_ANNOTATIONS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "minLength": 2,
+                    "maxLength": 2000,
+                    "description": "Claim text, forwarded message, or keywords to search in Cofacts.",
+                },
+                "limit": {
+                    "type": "integer",
+                    "minimum": 1,
+                    "maximum": 10,
+                    "default": 5,
+                    "description": "Max matching articles to return (1-10, default 5).",
+                },
+                "as_of": {
+                    "type": "string",
+                    "description": "Optional ISO-8601 cutoff; replies after as_of are excluded from eligible_materials.",
+                },
+                "only_replied": {
+                    "type": "boolean",
+                    "default": False,
+                    "description": "If true, keep only articles with at least one community reply.",
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "source": {"type": "string"},
+                "query": {"type": "string"},
+                "retrieved_at": {"type": "string"},
+                "as_of": {"type": ["string", "null"]},
+                "total_count": {"type": "integer"},
+                "returned_count": {"type": "integer"},
+                "verdict_counts": {"type": "object"},
+                "articles": {"type": "array", "items": {"type": "object"}},
+                "materials": {"type": "array", "items": _MATERIAL_SCHEMA},
+                "eligible_materials": {"type": "array", "items": _MATERIAL_SCHEMA},
+                "limitations": {"type": "array", "items": {"type": "string"}},
+            },
+            "required": [
+                "source", "query", "retrieved_at", "total_count", "returned_count",
+                "verdict_counts", "articles", "materials", "eligible_materials", "limitations",
+            ],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "factcircuit_fetch_snapshot",
+        "title": "Fetch Immutable URL Snapshot",
+        "description": (
+            "Safely fetch a public HTTP(S) URL, follow bounded redirects, canonicalize URL, "
+            "extract text/links + SHA-256, and emit a FactCircuit MaterialVersion snapshot."
+        ),
+        "annotations": _READ_ONLY_WEB_ANNOTATIONS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "url": {"type": "string", "description": "Public http:// or https:// URL to capture."},
+                "version_id": {"type": "string", "description": "Optional custom immutable version ID."},
+                "issuer": {"type": "string", "description": "Optional publisher label (defaults to host)."},
+                "max_chars": {
+                    "type": "integer",
+                    "minimum": 200,
+                    "maximum": 50000,
+                    "default": 12000,
+                    "description": "Max extracted text chars (200-50000, default 12000).",
+                },
+                "extract_links": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Extract up to 25 canonical outbound citation links.",
+                },
+            },
+            "required": ["url"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "requested_url": {"type": "string"},
+                "final_url": {"type": "string"},
+                "canonical_url": {"type": "string"},
+                "redirect_chain": {"type": "array", "items": {"type": "string"}},
+                "http_status": {"type": ["integer", "null"]},
+                "content_type": {"type": ["string", "null"]},
+                "accessibility_status": {
+                    "type": "string",
+                    "enum": ["accessible", "unreadable", "unsupported_content_type", "fetch_failed"],
+                },
+                "accessibility_note": {"type": "string"},
+                "retrieved_at": {"type": "string"},
+                "title": {"type": ["string", "null"]},
+                "description": {"type": ["string", "null"]},
+                "published_at": {"type": ["string", "null"]},
+                "content_sha256": {"type": ["string", "null"]},
+                "truncated": {"type": "boolean"},
+                "extracted_links": {"type": "array", "items": {"type": "string"}},
+                "material": {"type": ["object", "null"]},
+            },
+            "required": [
+                "requested_url", "final_url", "canonical_url", "redirect_chain",
+                "accessibility_status", "accessibility_note", "retrieved_at",
+                "truncated", "extracted_links", "material",
+            ],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "factcircuit_demo",
         "title": "Run Bundled FactCircuit Demo",
         "description": (
             "Run a built-in synthetic demo with zero inputs: 'trace' (3-round provenance "
             "walkthrough, default) or 'policy' (v0.1 annotated-evidence replay)."
         ),
-        "annotations": _READ_ONLY_ANNOTATIONS,
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
         "inputSchema": {
             "type": "object",
             "properties": {
@@ -552,7 +688,114 @@ TOOL_NAMES = frozenset(tool["name"] for tool in TOOLS)
 
 
 # ---------------------------------------------------------------------------
-# Tool Execution
+# MCP Prompts (guided multi-step verification workflows for Gemini / clients)
+# ---------------------------------------------------------------------------
+
+PROMPTS: list[dict[str, Any]] = [
+    {
+        "name": "verify_news_claim",
+        "title": "Verify News Claim (3-Node + FactCircuit Loop)",
+        "description": (
+            "Guide a structured verification loop: decompose atomic claims, query Cofacts "
+            "and capture immutable URL snapshots, then audit provenance with FactCircuit."
+        ),
+        "arguments": [
+            {"name": "claim", "description": "Claim or forwarded message to verify.", "required": True},
+            {"name": "source_url", "description": "Optional article or post URL to snapshot.", "required": False},
+            {"name": "as_of", "description": "Optional ISO-8601 UTC cutoff timestamp.", "required": False},
+        ],
+    },
+    {
+        "name": "audit_early_risk",
+        "title": "Audit Historical Provenance & Early Risk",
+        "description": (
+            "Run a cutoff-isolated early-risk provenance audit with exact passage offsets "
+            "and deterministic invariant validation via factcircuit_early_risk."
+        ),
+        "arguments": [
+            {"name": "claim", "description": "Exact historical claim to evaluate.", "required": True},
+            {"name": "as_of", "description": "Required ISO-8601 UTC cutoff timestamp.", "required": True},
+            {"name": "source_url", "description": "Optional origin URL to snapshot first.", "required": False},
+        ],
+    },
+]
+
+PROMPT_NAMES = frozenset(prompt["name"] for prompt in PROMPTS)
+
+
+def _render_prompt(name: str, arguments: Any) -> dict[str, Any]:
+    args = {} if arguments is None else _require_object(arguments, "arguments")
+    if name == "verify_news_claim":
+        claim = args.get("claim")
+        if not isinstance(claim, str) or not claim.strip():
+            raise ValueError("verify_news_claim requires a nonempty 'claim' argument")
+        source_url = args.get("source_url")
+        as_of = args.get("as_of")
+        url_step = (
+            f"Call `factcircuit_fetch_snapshot` on `{source_url}` to capture an immutable snapshot "
+            "and inspect `extracted_links` for upstream primary sources."
+            if isinstance(source_url, str) and source_url.strip()
+            else "If the claim references any URL, call `factcircuit_fetch_snapshot` to capture immutable snapshots."
+        )
+        cutoff_line = f"Respect the historical cutoff `as_of`: `{as_of}`." if as_of else "Use the current UTC timestamp as `as_of`."
+        text = (
+            f"Verify the following claim using FactCircuit's auditable evidence loop:\n\n"
+            f"CLAIM: {claim.strip()}\n{cutoff_line}\n\n"
+            "Follow these steps in order:\n"
+            "1. **Atomic Claim Decomposition**: Separate verifiable factual assertions from subjective opinions. "
+            "Preserve exact actors, numbers, units, dates, and negations.\n"
+            "2. **Evidence Acquisition**:\n"
+            "   - If the claim is Chinese or Taiwan-related, call `factcircuit_cofacts_lookup` to retrieve existing "
+            "Cofacts community fact-checks and references.\n"
+            f"   - {url_step}\n"
+            "   - Treat unreadable/403/410 pages as missing evidence, never as proof of deletion or falsity.\n"
+            "3. **Provenance & Independence Audit**: Pass collected `MaterialVersion` snapshots into "
+            "`factcircuit_trace` (or annotated items into `factcircuit_verify`). Do not count syndicated copies "
+            "sharing the same origin as independent sources.\n"
+            "4. **Report**: State the verdict (`supported`, `contradicted`, `conflicting`, `unresolved`, or note "
+            "if purely opinion), cite exact quoted passages with `version_id` and `url`, and list open gaps."
+        )
+        return {
+            "description": "Guided 3-node + FactCircuit provenance verification workflow.",
+            "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+        }
+
+    if name == "audit_early_risk":
+        claim = args.get("claim")
+        as_of = args.get("as_of")
+        if not isinstance(claim, str) or not claim.strip():
+            raise ValueError("audit_early_risk requires a nonempty 'claim' argument")
+        if not isinstance(as_of, str) or not as_of.strip():
+            raise ValueError("audit_early_risk requires a nonempty 'as_of' ISO-8601 timestamp")
+        source_url = args.get("source_url")
+        snapshot_hint = (
+            f"1. Call `factcircuit_fetch_snapshot` on `{source_url}` to obtain the origin `material`.\n"
+            if isinstance(source_url, str) and source_url.strip()
+            else "1. Gather the candidate `materials` list with exact `available_at` timestamps.\n"
+        )
+        text = (
+            f"Run a cutoff-isolated early-risk provenance audit:\n\n"
+            f"CLAIM: {claim.strip()}\n"
+            f"CUTOFF (as_of): {as_of.strip()}\n\n"
+            f"{snapshot_hint}"
+            "2. Call `factcircuit_early_risk` WITHOUT `assessment` to generate the cutoff-filtered "
+            "`origin_passages` and exact `passage_spans`.\n"
+            "3. Evaluate ONLY the returned `origin_passages` and `source_inventory` (never post-cutoff facts): "
+            "classify `claim_scope` (`source_attribution`, `real_world_provenance`, or `other_factual`), "
+            "whether `independent_authentication` exists, `fact_verdict`, `fraud_risk`, and cite `evidence_passage_ids`.\n"
+            "4. Re-call `factcircuit_early_risk` WITH your `assessment` object so FactCircuit deterministically "
+            "verifies all provenance-risk invariants and attaches exact character spans."
+        )
+        return {
+            "description": "Guided cutoff-isolated early-risk screening with invariant validation.",
+            "messages": [{"role": "user", "content": {"type": "text", "text": text}}],
+        }
+
+    raise KeyError(f"Unknown prompt: {name}")
+
+
+# ---------------------------------------------------------------------------
+# Tool Execution (sync + async)
 # ---------------------------------------------------------------------------
 
 def _require_object(arguments: Any, label: str = "arguments") -> dict[str, Any]:
@@ -571,7 +814,7 @@ def _check_allowed_keys(data: dict[str, Any], allowed: set[str], required: set[s
 
 
 def execute_tool(name: str, arguments: Any) -> dict[str, Any]:
-    """Execute one registered FactCircuit MCP tool and return a JSON-safe object."""
+    """Execute one deterministic local FactCircuit MCP tool."""
     args = {} if arguments is None else _require_object(arguments)
 
     if name == "factcircuit_trace":
@@ -674,6 +917,45 @@ def execute_tool(name: str, arguments: Any) -> dict[str, Any]:
     raise KeyError(f"Unknown tool: {name}")
 
 
+async def execute_tool_async(
+    name: str,
+    arguments: Any,
+    *,
+    env_config: Mapping[str, Any] | None = None,
+    fetcher: AsyncFetcher | None = None,
+) -> dict[str, Any]:
+    """Execute any registered FactCircuit MCP tool (local deterministic or async web)."""
+    args = {} if arguments is None else _require_object(arguments)
+    env = dict(env_config or {})
+
+    if name == "factcircuit_cofacts_lookup":
+        _check_allowed_keys(args, {"query", "limit", "as_of", "only_replied"}, {"query"})
+        api_url = str(env.get("COFACTS_API_URL") or DEFAULT_COFACTS_API_URL).strip()
+        result = await cofacts_lookup(
+            args["query"],
+            limit=args.get("limit", 5),
+            as_of=args.get("as_of"),
+            only_replied=args.get("only_replied", False),
+            api_url=api_url,
+            fetcher=fetcher,
+        )
+        return _json_safe(result)
+
+    if name == "factcircuit_fetch_snapshot":
+        _check_allowed_keys(args, {"url", "version_id", "issuer", "max_chars", "extract_links"}, {"url"})
+        result = await fetch_url_snapshot(
+            args["url"],
+            version_id=args.get("version_id"),
+            issuer=args.get("issuer"),
+            max_chars=args.get("max_chars", 12000),
+            extract_links=args.get("extract_links", True),
+            fetcher=fetcher,
+        )
+        return _json_safe(result)
+
+    return execute_tool(name, args)
+
+
 # ---------------------------------------------------------------------------
 # JSON-RPC 2.0 & MCP Method Dispatch
 # ---------------------------------------------------------------------------
@@ -695,11 +977,14 @@ def _negotiate_protocol_version(requested: Any) -> str:
     return DEFAULT_PROTOCOL_VERSION
 
 
-def _handle_jsonrpc_message(
+async def _handle_jsonrpc_message_async(
     message: Any,
     session_id: str | None,
+    *,
+    env_config: Mapping[str, Any],
+    fetcher: AsyncFetcher | None,
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
-    """Handle one JSON-RPC message.
+    """Handle one JSON-RPC message asynchronously.
 
     Returns ``(response_dict_or_none, updated_session_id, negotiated_version)``.
     """
@@ -730,6 +1015,7 @@ def _handle_jsonrpc_message(
             "protocolVersion": negotiated,
             "capabilities": {
                 "tools": {"listChanged": False},
+                "prompts": {"listChanged": False},
             },
             "serverInfo": {
                 "name": SERVER_NAME,
@@ -753,7 +1039,12 @@ def _handle_jsonrpc_message(
         if tool_name not in TOOL_NAMES:
             return _rpc_error(msg_id, INVALID_PARAMS, f"Unknown tool: {tool_name}"), session_id, None
         try:
-            structured = execute_tool(tool_name, params.get("arguments"))
+            structured = await execute_tool_async(
+                tool_name,
+                params.get("arguments"),
+                env_config=env_config,
+                fetcher=fetcher,
+            )
         except (ValueError, TypeError, KeyError) as exc:
             error_result = {
                 "content": [{"type": "text", "text": str(exc)}],
@@ -775,6 +1066,21 @@ def _handle_jsonrpc_message(
             "isError": False,
         }
         return _rpc_result(msg_id, tool_result), session_id, None
+
+    if method == "prompts/list":
+        return _rpc_result(msg_id, {"prompts": PROMPTS}), session_id, None
+
+    if method == "prompts/get":
+        prompt_name = params.get("name")
+        if not isinstance(prompt_name, str) or not prompt_name:
+            return _rpc_error(msg_id, INVALID_PARAMS, "prompts/get requires a nonempty prompt name"), session_id, None
+        if prompt_name not in PROMPT_NAMES:
+            return _rpc_error(msg_id, INVALID_PARAMS, f"Unknown prompt: {prompt_name}"), session_id, None
+        try:
+            prompt_result = _render_prompt(prompt_name, params.get("arguments"))
+        except (ValueError, TypeError, KeyError) as exc:
+            return _rpc_error(msg_id, INVALID_PARAMS, str(exc)), session_id, None
+        return _rpc_result(msg_id, prompt_result), session_id, None
 
     return _rpc_error(msg_id, METHOD_NOT_FOUND, f"Method not found: {method}"), session_id, None
 
@@ -878,14 +1184,15 @@ def _parse_max_bytes(env_config: Mapping[str, Any]) -> int:
         return DEFAULT_MAX_REQUEST_BYTES
 
 
-def handle_http_request(
+async def handle_http_request_async(
     method: str,
     path: str,
     headers: Mapping[str, str],
     body: bytes = b"",
     env_config: Mapping[str, Any] | None = None,
+    fetcher: AsyncFetcher | None = None,
 ) -> HttpResponse:
-    """Process one HTTP request for the FactCircuit Streamable HTTP MCP server."""
+    """Process one HTTP request asynchronously for the Streamable HTTP MCP server."""
     env = dict(env_config or {})
     req_headers = _lowercase_headers(headers)
     cors = _cors_headers(req_headers, env)
@@ -911,6 +1218,7 @@ def handle_http_request(
             "endpoint": "/mcp",
             "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
             "tools": [tool["name"] for tool in TOOLS],
+            "prompts": [prompt["name"] for prompt in PROMPTS],
             "auth_mode": str(env.get("AUTH_MODE") or "none").strip().lower(),
         }
         return HttpResponse(
@@ -1016,7 +1324,9 @@ def handle_http_request(
         responses: list[dict[str, Any]] = []
         active_session = session_id
         for item in decoded:
-            resp, active_session, ver = _handle_jsonrpc_message(item, active_session)
+            resp, active_session, ver = await _handle_jsonrpc_message_async(
+                item, active_session, env_config=env, fetcher=fetcher
+            )
             if ver:
                 negotiated_version = ver
             if resp is not None:
@@ -1028,7 +1338,9 @@ def handle_http_request(
             return HttpResponse(status=202, headers=out_headers, body="")
         payload_obj: Any = responses
     else:
-        resp, active_session, ver = _handle_jsonrpc_message(decoded, session_id)
+        resp, active_session, ver = await _handle_jsonrpc_message_async(
+            decoded, session_id, env_config=env, fetcher=fetcher
+        )
         if ver:
             negotiated_version = ver
         if resp is None:
@@ -1051,3 +1363,24 @@ def handle_http_request(
 
     out_headers["Content-Type"] = "application/json; charset=utf-8"
     return HttpResponse(status=200, headers=out_headers, body=serialized)
+
+
+def handle_http_request(
+    method: str,
+    path: str,
+    headers: Mapping[str, str],
+    body: bytes = b"",
+    env_config: Mapping[str, Any] | None = None,
+    fetcher: AsyncFetcher | None = None,
+) -> HttpResponse:
+    """Synchronous convenience wrapper for CPython tests and scripts."""
+    return asyncio.run(
+        handle_http_request_async(
+            method=method,
+            path=path,
+            headers=headers,
+            body=body,
+            env_config=env_config,
+            fetcher=fetcher,
+        )
+    )

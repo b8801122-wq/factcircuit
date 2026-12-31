@@ -30,6 +30,16 @@ from newsverify.evaluation import evaluate as run_evaluate
 from newsverify.local import run_local
 from newsverify.trace_demo import run_demo as run_trace_demo
 
+from .p2_features import (
+    AsyncEmbedder,
+    AsyncKVStore,
+    DEFAULT_EMBEDDING_MODEL,
+    DEFAULT_TRACE_TTL_SECONDS,
+    TRACE_KEY_PREFIX,
+    TRACE_URI_PREFIX,
+    gate_evidence,
+    trace_store_action,
+)
 from .web_tools import (
     AsyncFetcher,
     DEFAULT_COFACTS_API_URL,
@@ -47,9 +57,10 @@ SERVER_INSTRUCTIONS = (
     "FactCircuit provides auditable claim-verification tools: deterministic "
     "snapshot provenance replay, bounded policy verification, fixed-target "
     "evaluation scoring, paired bootstrap comparison, policy benchmarking, "
-    "cutoff-isolated early-risk packet/invariant validation, plus Cofacts "
-    "community fact-check lookup and SSRF-hardened URL snapshot capture. "
-    "Use prompts 'verify_news_claim' or 'audit_early_risk' for guided workflows."
+    "cutoff-isolated early-risk validation, Workers AI bge-m3 semantic evidence "
+    "gating, Cofacts community fact-check lookup, SSRF-hardened URL snapshots, "
+    "and KV-backed audit trace persistence (MCP Resources). Use prompts "
+    "'verify_news_claim' or 'audit_early_risk' for guided workflows."
 )
 
 # JSON-RPC 2.0 error codes
@@ -71,6 +82,13 @@ _READ_ONLY_WEB_ANNOTATIONS = {
     "destructiveHint": False,
     "idempotentHint": False,
     "openWorldHint": True,
+}
+
+_STATEFUL_STORE_ANNOTATIONS = {
+    "readOnlyHint": False,
+    "destructiveHint": False,
+    "idempotentHint": False,
+    "openWorldHint": False,
 }
 
 
@@ -653,6 +671,123 @@ TOOLS: list[dict[str, Any]] = [
         },
     },
     {
+        "name": "factcircuit_gate_evidence",
+        "title": "Semantic Evidence Gating (bge-m3)",
+        "description": (
+            "Filter and rank evidence passages from long snapshots using Workers AI "
+            "@cf/baai/bge-m3 + entity/lexical hybrid scoring, cutoff exclusion, and exact offsets."
+        ),
+        "annotations": _READ_ONLY_LOCAL_ANNOTATIONS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "claim": {"type": "string", "minLength": 2, "description": "Target claim to match passages against."},
+                "materials": {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 20,
+                    "description": "Candidate material versions to slice and rank.",
+                    "items": {
+                        "type": "object",
+                        "properties": {
+                            "version_id": {"type": "string"},
+                            "content": {"type": "string"},
+                            "url": {"type": "string"},
+                            "issuer": {"type": "string"},
+                            "available_at": {"type": "string"},
+                        },
+                        "required": ["version_id", "content"],
+                        "additionalProperties": True,
+                    },
+                },
+                "as_of": {"type": "string", "description": "Optional ISO-8601 cutoff; excludes later materials."},
+                "top_k": {"type": "integer", "minimum": 1, "maximum": 25, "default": 6},
+                "min_score": {"type": "number", "minimum": 0.0, "maximum": 1.0, "default": 0.35},
+                "use_ai": {
+                    "type": "boolean",
+                    "default": True,
+                    "description": "Use Workers AI @cf/baai/bge-m3 when bound; falls back to lexical hybrid.",
+                },
+            },
+            "required": ["claim", "materials"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "claim": {"type": "string"},
+                "as_of": {"type": ["string", "null"]},
+                "model": {"type": "string"},
+                "scoring_backend": {"type": "string", "enum": ["workers_ai_bge_m3", "lexical_fallback"]},
+                "ai_fallback_reason": {"type": ["string", "null"]},
+                "total_candidate_passages": {"type": "integer"},
+                "kept_count": {"type": "integer"},
+                "min_score": {"type": "number"},
+                "top_k": {"type": "integer"},
+                "excluded_version_ids": {"type": "array", "items": {"type": "string"}},
+                "claim_entities": {"type": "array", "items": {"type": "string"}},
+                "selected_passages": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": [
+                "claim", "model", "scoring_backend", "total_candidate_passages",
+                "kept_count", "excluded_version_ids", "claim_entities", "selected_passages",
+            ],
+            "additionalProperties": False,
+        },
+    },
+    {
+        "name": "factcircuit_trace_store",
+        "title": "Persist & Retrieve Audit Traces (KV)",
+        "description": (
+            "Save, get, list, or delete FactCircuit audit trace records in Cloudflare KV "
+            "(also readable via MCP Resource URI factcircuit://traces/{trace_id})."
+        ),
+        "annotations": _STATEFUL_STORE_ANNOTATIONS,
+        "inputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {
+                    "type": "string",
+                    "enum": ["save", "get", "list", "delete"],
+                    "description": "KV operation to run.",
+                },
+                "trace_id": {
+                    "type": "string",
+                    "description": "Trace ID (optional on save; required on get/delete).",
+                },
+                "report": {
+                    "type": "object",
+                    "description": "Audit report object to store (required when action='save').",
+                },
+                "kind": {"type": "string", "default": "audit_trace", "description": "Optional trace category."},
+                "claim_text": {"type": "string", "description": "Optional summary claim text."},
+                "verdict": {"type": "string", "description": "Optional summary verdict label."},
+                "tags": {"type": "array", "items": {"type": "string"}, "description": "Optional tags (max 10)."},
+                "ttl_seconds": {"type": "integer", "minimum": 60, "maximum": 31536000},
+                "limit": {"type": "integer", "minimum": 1, "maximum": 50, "default": 20},
+            },
+            "required": ["action"],
+            "additionalProperties": False,
+        },
+        "outputSchema": {
+            "type": "object",
+            "properties": {
+                "action": {"type": "string", "enum": ["save", "get", "list", "delete"]},
+                "storage_available": {"type": "boolean"},
+                "trace_id": {"type": ["string", "null"]},
+                "resource_uri": {"type": ["string", "null"]},
+                "saved_at": {"type": ["string", "null"]},
+                "ttl_seconds": {"type": ["integer", "null"]},
+                "content_sha256": {"type": ["string", "null"]},
+                "metadata": {"type": ["object", "null"]},
+                "record": {"type": ["object", "null"]},
+                "traces": {"type": "array", "items": {"type": "object"}},
+            },
+            "required": ["action", "storage_available", "traces"],
+            "additionalProperties": False,
+        },
+    },
+    {
         "name": "factcircuit_demo",
         "title": "Run Bundled FactCircuit Demo",
         "description": (
@@ -749,11 +884,13 @@ def _render_prompt(name: str, arguments: Any) -> dict[str, Any]:
             "Cofacts community fact-checks and references.\n"
             f"   - {url_step}\n"
             "   - Treat unreadable/403/410 pages as missing evidence, never as proof of deletion or falsity.\n"
-            "3. **Provenance & Independence Audit**: Pass collected `MaterialVersion` snapshots into "
-            "`factcircuit_trace` (or annotated items into `factcircuit_verify`). Do not count syndicated copies "
+            "3. **Evidence Gating & Provenance Audit**: For long snapshots, call `factcircuit_gate_evidence` "
+            "(Workers AI bge-m3 + entity filter) to extract Top-K exact-offset passages before passing "
+            "snapshots into `factcircuit_trace` or `factcircuit_verify`. Do not count syndicated copies "
             "sharing the same origin as independent sources.\n"
-            "4. **Report**: State the verdict (`supported`, `contradicted`, `conflicting`, `unresolved`, or note "
-            "if purely opinion), cite exact quoted passages with `version_id` and `url`, and list open gaps."
+            "4. **Report & Optional Archival**: State the verdict (`supported`, `contradicted`, `conflicting`, "
+            "`unresolved`, or note if purely opinion), cite exact quoted passages with `version_id` and `url`, "
+            "list open gaps, and optionally archive the audit trace via `factcircuit_trace_store`."
         )
         return {
             "description": "Guided 3-node + FactCircuit provenance verification workflow.",
@@ -792,6 +929,97 @@ def _render_prompt(name: str, arguments: Any) -> dict[str, Any]:
         }
 
     raise KeyError(f"Unknown prompt: {name}")
+
+
+# ---------------------------------------------------------------------------
+# MCP Resources (KV-backed saved audit traces + server info)
+# ---------------------------------------------------------------------------
+
+SERVER_INFO_URI = "factcircuit://server/info"
+RESOURCE_TEMPLATES: list[dict[str, Any]] = [
+    {
+        "uriTemplate": f"{TRACE_URI_PREFIX}{{trace_id}}",
+        "name": "FactCircuit Audit Trace",
+        "title": "Saved FactCircuit Audit Trace",
+        "description": "Immutable JSON audit trace saved in Cloudflare KV via factcircuit_trace_store.",
+        "mimeType": "application/json",
+    },
+]
+
+
+async def _list_resources(kv_store: AsyncKVStore | None) -> list[dict[str, Any]]:
+    resources: list[dict[str, Any]] = [
+        {
+            "uri": SERVER_INFO_URI,
+            "name": "server-info",
+            "title": "FactCircuit MCP Server Info",
+            "description": "Runtime metadata, active bindings (Workers AI / KV), tools, and prompts.",
+            "mimeType": "application/json",
+        }
+    ]
+    if kv_store is not None:
+        entries = await kv_store.list_keys(prefix=TRACE_KEY_PREFIX, limit=50)
+        for entry in entries:
+            tid = entry.name[len(TRACE_KEY_PREFIX):]
+            meta = entry.metadata or {}
+            verdict = meta.get("verdict") or "recorded"
+            claim_preview = meta.get("claim_text") or meta.get("kind") or "Saved audit trace"
+            resources.append({
+                "uri": f"{TRACE_URI_PREFIX}{tid}",
+                "name": tid,
+                "title": f"Trace {tid} ({verdict})",
+                "description": str(claim_preview)[:160],
+                "mimeType": "application/json",
+            })
+    return resources
+
+
+async def _read_resource(
+    uri: str,
+    *,
+    env_config: Mapping[str, Any],
+    embedder: AsyncEmbedder | None,
+    kv_store: AsyncKVStore | None,
+) -> dict[str, Any]:
+    if uri == SERVER_INFO_URI:
+        info = {
+            "server": SERVER_NAME,
+            "version": __version__,
+            "transport": "streamable-http",
+            "endpoint": "/mcp",
+            "tools": [tool["name"] for tool in TOOLS],
+            "prompts": [prompt["name"] for prompt in PROMPTS],
+            "resource_templates": [tpl["uriTemplate"] for tpl in RESOURCE_TEMPLATES],
+            "capabilities": {
+                "workers_ai_bound": embedder is not None,
+                "kv_trace_store_bound": kv_store is not None,
+                "embedding_model": str(env_config.get("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL),
+            },
+        }
+        return {
+            "contents": [
+                {
+                    "uri": SERVER_INFO_URI,
+                    "mimeType": "application/json",
+                    "text": json.dumps(info, ensure_ascii=False, allow_nan=False),
+                }
+            ]
+        }
+
+    if uri.startswith(TRACE_URI_PREFIX):
+        trace_id = uri[len(TRACE_URI_PREFIX):]
+        result = await trace_store_action("get", store=kv_store, trace_id=trace_id)
+        return {
+            "contents": [
+                {
+                    "uri": uri,
+                    "mimeType": "application/json",
+                    "text": json.dumps(result["record"], ensure_ascii=False, allow_nan=False),
+                }
+            ]
+        }
+
+    raise ValueError(f"Unknown resource URI: {uri}")
 
 
 # ---------------------------------------------------------------------------
@@ -917,14 +1145,27 @@ def execute_tool(name: str, arguments: Any) -> dict[str, Any]:
     raise KeyError(f"Unknown tool: {name}")
 
 
+def _parse_default_ttl(env_config: Mapping[str, Any]) -> int:
+    raw = env_config.get("TRACE_TTL_SECONDS")
+    if raw is None or raw == "":
+        return DEFAULT_TRACE_TTL_SECONDS
+    try:
+        value = int(raw)
+        return value if value >= 60 else DEFAULT_TRACE_TTL_SECONDS
+    except (TypeError, ValueError):
+        return DEFAULT_TRACE_TTL_SECONDS
+
+
 async def execute_tool_async(
     name: str,
     arguments: Any,
     *,
     env_config: Mapping[str, Any] | None = None,
     fetcher: AsyncFetcher | None = None,
+    embedder: AsyncEmbedder | None = None,
+    kv_store: AsyncKVStore | None = None,
 ) -> dict[str, Any]:
-    """Execute any registered FactCircuit MCP tool (local deterministic or async web)."""
+    """Execute any registered FactCircuit MCP tool (local, web, AI, or KV)."""
     args = {} if arguments is None else _require_object(arguments)
     env = dict(env_config or {})
 
@@ -950,6 +1191,46 @@ async def execute_tool_async(
             max_chars=args.get("max_chars", 12000),
             extract_links=args.get("extract_links", True),
             fetcher=fetcher,
+        )
+        return _json_safe(result)
+
+    if name == "factcircuit_gate_evidence":
+        _check_allowed_keys(
+            args,
+            {"claim", "materials", "as_of", "top_k", "min_score", "use_ai"},
+            {"claim", "materials"},
+        )
+        model = str(env.get("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL).strip()
+        result = await gate_evidence(
+            args["claim"],
+            args["materials"],
+            as_of=args.get("as_of"),
+            top_k=args.get("top_k", 6),
+            min_score=args.get("min_score", 0.35),
+            use_ai=args.get("use_ai", True),
+            model=model,
+            embedder=embedder,
+        )
+        return _json_safe(result)
+
+    if name == "factcircuit_trace_store":
+        _check_allowed_keys(
+            args,
+            {"action", "trace_id", "report", "kind", "claim_text", "verdict", "tags", "ttl_seconds", "limit"},
+            {"action"},
+        )
+        result = await trace_store_action(
+            args["action"],
+            store=kv_store,
+            trace_id=args.get("trace_id"),
+            report=args.get("report"),
+            kind=args.get("kind", "audit_trace"),
+            claim_text=args.get("claim_text"),
+            verdict=args.get("verdict"),
+            tags=args.get("tags"),
+            ttl_seconds=args.get("ttl_seconds"),
+            limit=args.get("limit", 20),
+            default_ttl=_parse_default_ttl(env),
         )
         return _json_safe(result)
 
@@ -983,6 +1264,8 @@ async def _handle_jsonrpc_message_async(
     *,
     env_config: Mapping[str, Any],
     fetcher: AsyncFetcher | None,
+    embedder: AsyncEmbedder | None,
+    kv_store: AsyncKVStore | None,
 ) -> tuple[dict[str, Any] | None, str | None, str | None]:
     """Handle one JSON-RPC message asynchronously.
 
@@ -1016,6 +1299,7 @@ async def _handle_jsonrpc_message_async(
             "capabilities": {
                 "tools": {"listChanged": False},
                 "prompts": {"listChanged": False},
+                "resources": {"subscribe": False, "listChanged": False},
             },
             "serverInfo": {
                 "name": SERVER_NAME,
@@ -1044,6 +1328,8 @@ async def _handle_jsonrpc_message_async(
                 params.get("arguments"),
                 env_config=env_config,
                 fetcher=fetcher,
+                embedder=embedder,
+                kv_store=kv_store,
             )
         except (ValueError, TypeError, KeyError) as exc:
             error_result = {
@@ -1081,6 +1367,28 @@ async def _handle_jsonrpc_message_async(
         except (ValueError, TypeError, KeyError) as exc:
             return _rpc_error(msg_id, INVALID_PARAMS, str(exc)), session_id, None
         return _rpc_result(msg_id, prompt_result), session_id, None
+
+    if method == "resources/list":
+        resources = await _list_resources(kv_store)
+        return _rpc_result(msg_id, {"resources": resources}), session_id, None
+
+    if method == "resources/templates/list":
+        return _rpc_result(msg_id, {"resourceTemplates": RESOURCE_TEMPLATES}), session_id, None
+
+    if method == "resources/read":
+        uri = params.get("uri")
+        if not isinstance(uri, str) or not uri.strip():
+            return _rpc_error(msg_id, INVALID_PARAMS, "resources/read requires a nonempty uri"), session_id, None
+        try:
+            resource_result = await _read_resource(
+                uri.strip(),
+                env_config=env_config,
+                embedder=embedder,
+                kv_store=kv_store,
+            )
+        except (ValueError, TypeError, KeyError) as exc:
+            return _rpc_error(msg_id, INVALID_PARAMS, str(exc)), session_id, None
+        return _rpc_result(msg_id, resource_result), session_id, None
 
     return _rpc_error(msg_id, METHOD_NOT_FOUND, f"Method not found: {method}"), session_id, None
 
@@ -1191,6 +1499,8 @@ async def handle_http_request_async(
     body: bytes = b"",
     env_config: Mapping[str, Any] | None = None,
     fetcher: AsyncFetcher | None = None,
+    embedder: AsyncEmbedder | None = None,
+    kv_store: AsyncKVStore | None = None,
 ) -> HttpResponse:
     """Process one HTTP request asynchronously for the Streamable HTTP MCP server."""
     env = dict(env_config or {})
@@ -1219,6 +1529,12 @@ async def handle_http_request_async(
             "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
             "tools": [tool["name"] for tool in TOOLS],
             "prompts": [prompt["name"] for prompt in PROMPTS],
+            "resource_templates": [tpl["uriTemplate"] for tpl in RESOURCE_TEMPLATES],
+            "capabilities": {
+                "workers_ai_bound": embedder is not None,
+                "kv_trace_store_bound": kv_store is not None,
+                "embedding_model": str(env.get("EMBEDDING_MODEL") or DEFAULT_EMBEDDING_MODEL),
+            },
             "auth_mode": str(env.get("AUTH_MODE") or "none").strip().lower(),
         }
         return HttpResponse(
@@ -1325,7 +1641,12 @@ async def handle_http_request_async(
         active_session = session_id
         for item in decoded:
             resp, active_session, ver = await _handle_jsonrpc_message_async(
-                item, active_session, env_config=env, fetcher=fetcher
+                item,
+                active_session,
+                env_config=env,
+                fetcher=fetcher,
+                embedder=embedder,
+                kv_store=kv_store,
             )
             if ver:
                 negotiated_version = ver
@@ -1339,7 +1660,12 @@ async def handle_http_request_async(
         payload_obj: Any = responses
     else:
         resp, active_session, ver = await _handle_jsonrpc_message_async(
-            decoded, session_id, env_config=env, fetcher=fetcher
+            decoded,
+            session_id,
+            env_config=env,
+            fetcher=fetcher,
+            embedder=embedder,
+            kv_store=kv_store,
         )
         if ver:
             negotiated_version = ver
@@ -1372,6 +1698,8 @@ def handle_http_request(
     body: bytes = b"",
     env_config: Mapping[str, Any] | None = None,
     fetcher: AsyncFetcher | None = None,
+    embedder: AsyncEmbedder | None = None,
+    kv_store: AsyncKVStore | None = None,
 ) -> HttpResponse:
     """Synchronous convenience wrapper for CPython tests and scripts."""
     return asyncio.run(
@@ -1382,5 +1710,7 @@ def handle_http_request(
             body=body,
             env_config=env_config,
             fetcher=fetcher,
+            embedder=embedder,
+            kv_store=kv_store,
         )
     )

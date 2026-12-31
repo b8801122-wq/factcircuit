@@ -70,8 +70,8 @@
     },
     {
       "path": "docs/CLOUDFLARE_MCP.md",
-      "bytes": 9047,
-      "sha256": "beedde2af844b51435b16ed13b6f5e33b6f62e13d09b55cbd6dc1511d49fff5e"
+      "bytes": 10763,
+      "sha256": "9c8ff8bf18de6e2d335b35b3dd9068335cce602ad261de9e8806ba3b816917dc"
     },
     {
       "path": "docs/CODEX_EXECUTION_PLAN.md",
@@ -820,8 +820,13 @@
     },
     {
       "path": "factcircuit/mcp_server.py",
-      "bytes": 59044,
-      "sha256": "3ab3fc5a154512e4dbf7da8cb9873b2f15c543676505cbb201156c3b2a59e328"
+      "bytes": 72720,
+      "sha256": "1222f5743a5dc8afd4bfa74e5593d69ee00892864239c1e283c71938d23fe848"
+    },
+    {
+      "path": "factcircuit/p2_features.py",
+      "bytes": 19345,
+      "sha256": "6e1ed29c78980cb96086614def6ecf5cbc63d7d695a1152d1124f9cbd5ec45f4"
     },
     {
       "path": "factcircuit/provenance.py",
@@ -3480,8 +3485,8 @@
     },
     {
       "path": "tests/test_mcp_server.py",
-      "bytes": 25910,
-      "sha256": "916488d1b9344f70765bb48f2d255c66e4cc52ce4cb0a374e7a1f43fdd0270ab"
+      "bytes": 33780,
+      "sha256": "b51bbd8cfe00596a79289323394bebfe6dca20112daa29374290264fda21a856"
     },
     {
       "path": "tests/test_model_runner.py",
@@ -3565,13 +3570,13 @@
     },
     {
       "path": "worker.py",
-      "bytes": 8005,
-      "sha256": "31ae9fa9f20a1d5ca4fb171431abb4e4aa8d850fd1ee47d5d9ca63e6a0a1a7ff"
+      "bytes": 10836,
+      "sha256": "7e95163fe2c886773c6af60a2d2ef21f64af81bc25087800dbed5fa99d00e11d"
     },
     {
       "path": "wrangler.jsonc",
-      "bytes": 1346,
-      "sha256": "c457237e679a751b14c019a997d6c2bf8c56251d0bd028a7439baf948f5544bf"
+      "bytes": 1806,
+      "sha256": "d9ac5590603c881ec368c916d0f0899f1dd0bc840b8c45c839653c7db3fb164f"
     }
   ]
 }

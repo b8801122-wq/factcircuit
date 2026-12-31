@@ -1,7 +1,8 @@
 """Cloudflare Python Worker entrypoint for the FactCircuit remote MCP server.
 
 Exposes the Streamable HTTP endpoint at ``/mcp`` and health check at ``/health``.
-Provides a bounded Web Fetch adapter for Cofacts lookup and URL snapshot capture.
+Provides bounded Web Fetch, Workers AI (bge-m3), and Workers KV (TRACE_STORE)
+adapters via Cloudflare Workers FFI.
 """
 
 from __future__ import annotations
@@ -9,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from typing import Any
 from urllib.parse import urlsplit
 
 from js import AbortController, Object, fetch as js_fetch
@@ -16,6 +18,7 @@ from pyodide.ffi import to_js
 from workers import Response, WorkerEntrypoint
 
 from factcircuit.mcp_server import handle_http_request_async
+from factcircuit.p2_features import KVListEntry
 from factcircuit.web_tools import FetchResult
 
 
@@ -28,6 +31,8 @@ def _read_env_config(env: object) -> dict[str, str]:
         "CORS_ALLOWED_ORIGINS",
         "MAX_REQUEST_BYTES",
         "COFACTS_API_URL",
+        "EMBEDDING_MODEL",
+        "TRACE_TTL_SECONDS",
     ):
         value = getattr(env, key, None)
         if value is not None:
@@ -48,6 +53,75 @@ def _extract_headers(source: object) -> dict[str, str]:
     for entry in headers:
         result[str(entry[0])] = str(entry[1])
     return result
+
+
+def _js_to_py(value: Any) -> Any:
+    if value is None:
+        return None
+    return value.to_py() if hasattr(value, "to_py") else value
+
+
+class _WorkersKVStore:
+    """Async KV adapter over a Cloudflare Workers KV namespace binding."""
+
+    def __init__(self, binding: Any) -> None:
+        self._kv = binding
+
+    async def get(self, key: str) -> str | None:
+        value = await self._kv.get(key)
+        return None if value is None else str(value)
+
+    async def put(
+        self,
+        key: str,
+        value: str,
+        *,
+        expiration_ttl: int | None = None,
+        metadata: dict[str, Any] | None = None,
+    ) -> None:
+        opts: dict[str, Any] = {}
+        if expiration_ttl is not None:
+            opts["expirationTtl"] = int(expiration_ttl)
+        if metadata is not None:
+            opts["metadata"] = metadata
+        if opts:
+            await self._kv.put(key, value, to_js(opts, dict_converter=Object.fromEntries))
+        else:
+            await self._kv.put(key, value)
+
+    async def list_keys(self, prefix: str = "", limit: int = 50) -> list[KVListEntry]:
+        opts: dict[str, Any] = {"limit": int(limit)}
+        if prefix:
+            opts["prefix"] = prefix
+        raw = await self._kv.list(to_js(opts, dict_converter=Object.fromEntries))
+        converted = _js_to_py(raw) or {}
+        keys = converted.get("keys") if isinstance(converted, dict) else []
+        entries: list[KVListEntry] = []
+        for item in keys or []:
+            if isinstance(item, dict) and item.get("name"):
+                meta = item.get("metadata")
+                entries.append(KVListEntry(name=str(item["name"]), metadata=meta if isinstance(meta, dict) else None))
+        return entries
+
+    async def delete(self, key: str) -> None:
+        await self._kv.delete(key)
+
+
+def _make_workers_embedder(env: object):
+    """Build an async Workers AI embedding callable if env.AI is bound."""
+    ai = getattr(env, "AI", None)
+    if ai is None:
+        return None
+
+    async def _embed(texts: list[str], model: str) -> list[list[float]]:
+        js_payload = to_js({"text": texts}, dict_converter=Object.fromEntries)
+        raw = await ai.run(model, js_payload)
+        converted = _js_to_py(raw)
+        if isinstance(converted, dict) and isinstance(converted.get("data"), list):
+            return [[float(x) for x in row] for row in converted["data"]]
+        raise ValueError("Workers AI embedding response missing data vectors")
+
+    return _embed
 
 
 async def _read_bounded_body(resp: object, max_bytes: int) -> tuple[bytes, bool]:
@@ -115,7 +189,6 @@ async def _workers_fetch(
         resp_headers = {k.lower(): v for k, v in _extract_headers(resp).items()}
         final_url = str(getattr(resp, "url", "") or url)
         if 300 <= status < 400 and not follow_redirects:
-            # Do not read redirect body; cancel stream cleanly to free connections.
             body_stream = getattr(resp, "body", None)
             if body_stream is not None:
                 try:
@@ -146,6 +219,9 @@ class Default(WorkerEntrypoint):
         path = urlsplit(str(request.url)).path or "/"
         headers = _extract_headers(request)
         env_config = _read_env_config(self.env)
+        embedder = _make_workers_embedder(self.env)
+        kv_binding = getattr(self.env, "TRACE_STORE", None)
+        kv_store = _WorkersKVStore(kv_binding) if kv_binding is not None else None
 
         body = b""
         if method == "POST":
@@ -184,6 +260,8 @@ class Default(WorkerEntrypoint):
                 body=body,
                 env_config=env_config,
                 fetcher=_workers_fetch,
+                embedder=embedder,
+                kv_store=kv_store,
             )
         except Exception as exc:
             duration_ms = round((time.perf_counter() - started) * 1000, 2)

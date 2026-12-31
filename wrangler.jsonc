@@ -1,6 +1,6 @@
 {
   // Cloudflare Workers configuration for the FactCircuit Remote MCP Server.
-  // Endpoint: https://factcircuit-mcp.<account>.workers.dev/mcp
+  // Endpoint: https://<worker-name>.<account>.workers.dev/mcp
   "name": "factcircuit-mcp",
   "main": ".wrangler/worker-src/worker.py",
   "compatibility_date": "2026-12-30",
@@ -37,13 +37,29 @@
     ]
   },
 
+  // Workers AI binding for multilingual semantic evidence gating (@cf/baai/bge-m3).
+  "ai": {
+    "binding": "AI"
+  },
+
+  // Workers KV binding for persistent audit traces (MCP Resources).
+  // Uses Wrangler automatic resource provisioning so no account-specific ID
+  // needs to be hardcoded in version control.
+  "kv_namespaces": [
+    {
+      "binding": "TRACE_STORE"
+    }
+  ],
+
   // Non-secret runtime configuration. Never store secrets here.
   // To enable Bearer auth later: set AUTH_MODE to "bearer" and run:
   //   npx wrangler secret put MCP_BEARER_TOKEN
   "vars": {
     "AUTH_MODE": "none",
     "CORS_ALLOWED_ORIGINS": "*",
-    "MAX_REQUEST_BYTES": "1048576"
+    "MAX_REQUEST_BYTES": "1048576",
+    "EMBEDDING_MODEL": "@cf/baai/bge-m3",
+    "TRACE_TTL_SECONDS": "2592000"
   },
 
   "observability": {

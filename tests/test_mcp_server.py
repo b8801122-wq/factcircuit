@@ -17,6 +17,7 @@ from factcircuit.mcp_server import (
     TOOLS,
     handle_http_request,
 )
+from factcircuit.p2_features import InMemoryKVStore
 from factcircuit.web_tools import FetchResult
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,12 +29,23 @@ def _post_mcp(
     headers: dict[str, str] | None = None,
     env_config: dict[str, str] | None = None,
     fetcher=None,
+    embedder=None,
+    kv_store=None,
 ):
     req_headers = {"Content-Type": "application/json", "Accept": "application/json, text/event-stream"}
     if headers:
         req_headers.update(headers)
     body = json.dumps(payload).encode("utf-8") if not isinstance(payload, (bytes, bytearray)) else bytes(payload)
-    return handle_http_request("POST", "/mcp", req_headers, body=body, env_config=env_config, fetcher=fetcher)
+    return handle_http_request(
+        "POST",
+        "/mcp",
+        req_headers,
+        body=body,
+        env_config=env_config,
+        fetcher=fetcher,
+        embedder=embedder,
+        kv_store=kv_store,
+    )
 
 
 class McpStreamableHttpTests(unittest.TestCase):
@@ -47,6 +59,7 @@ class McpStreamableHttpTests(unittest.TestCase):
         self.assertEqual("none", data["auth_mode"])
         self.assertEqual(len(TOOLS), len(data["tools"]))
         self.assertEqual(len(PROMPTS), len(data["prompts"]))
+        self.assertIn("capabilities", data)
 
         preflight = handle_http_request(
             "OPTIONS",
@@ -90,6 +103,7 @@ class McpStreamableHttpTests(unittest.TestCase):
         self.assertEqual("2025-06-18", init_data["result"]["protocolVersion"])
         self.assertEqual(SERVER_NAME, init_data["result"]["serverInfo"]["name"])
         self.assertIn("prompts", init_data["result"]["capabilities"])
+        self.assertIn("resources", init_data["result"]["capabilities"])
 
         notif = _post_mcp(
             {"jsonrpc": "2.0", "method": "notifications/initialized"},
@@ -102,12 +116,12 @@ class McpStreamableHttpTests(unittest.TestCase):
         list_resp = _post_mcp({"jsonrpc": "2.0", "id": 2, "method": "tools/list"})
         self.assertEqual(200, list_resp.status)
         tools = json.loads(list_resp.body)["result"]["tools"]
-        self.assertEqual(9, len(tools))
+        self.assertEqual(11, len(tools))
         for tool in tools:
             self.assertIn("inputSchema", tool)
             self.assertIn("outputSchema", tool)
             self.assertLessEqual(len(tool["description"]), 240)
-            self.assertTrue(tool["annotations"]["readOnlyHint"])
+            self.assertIn("readOnlyHint", tool["annotations"])
 
         # MCP Prompts list & get
         prompts_resp = _post_mcp({"jsonrpc": "2.0", "id": 3, "method": "prompts/list"})
@@ -581,6 +595,191 @@ class McpStreamableHttpTests(unittest.TestCase):
             env_config={"AUTH_MODE": "bearer", "MCP_BEARER_TOKEN": "secret-token"},
         )
         self.assertEqual(200, ok.status)
+
+    def test_gate_evidence_with_workers_ai_and_fallback(self):
+        materials = [
+            {
+                "version_id": "doc:v1",
+                "url": "https://news.example/thsr",
+                "issuer": "官方公告",
+                "available_at": "2026-05-01T00:00:00Z",
+                "content": (
+                    "今日台北天氣晴朗，適合戶外活動。"
+                    "台灣高鐵公司發布最新公告，並未宣布全面調漲票價 30%。"
+                    "本週末車站周邊將實施例行交通管制。"
+                ),
+            },
+            {
+                "version_id": "future:v2",
+                "url": "https://news.example/later",
+                "issuer": "Later",
+                "available_at": "2026-09-01T00:00:00Z",
+                "content": "台灣高鐵票價後續調整方案將另行公布。",
+            },
+        ]
+
+        async def mock_bge_m3(texts, model):
+            self.assertEqual("@cf/baai/bge-m3", model)
+            # Claim is texts[0]; make passage containing 高鐵/票價 align strongly with claim.
+            vectors = [[1.0, 0.0]]
+            for passage in texts[1:]:
+                vectors.append([0.96, 0.04] if "高鐵" in passage else [0.1, 0.99])
+            return vectors
+
+        ai_resp = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "gate-ai",
+                "method": "tools/call",
+                "params": {
+                    "name": "factcircuit_gate_evidence",
+                    "arguments": {
+                        "claim": "台灣高鐵宣布調漲票價 30%",
+                        "materials": materials,
+                        "as_of": "2026-06-01T00:00:00Z",
+                        "top_k": 3,
+                        "min_score": 0.4,
+                    },
+                },
+            },
+            embedder=mock_bge_m3,
+        )
+        ai_res = json.loads(ai_resp.body)["result"]
+        self.assertFalse(ai_res["isError"])
+        ai_data = ai_res["structuredContent"]
+        self.assertEqual("workers_ai_bge_m3", ai_data["scoring_backend"])
+        self.assertEqual("@cf/baai/bge-m3", ai_data["model"])
+        self.assertEqual(["future:v2"], ai_data["excluded_version_ids"])
+        self.assertEqual(1, ai_data["kept_count"])
+        top = ai_data["selected_passages"][0]
+        self.assertIn("台灣高鐵公司發布最新公告", top["quote"])
+        self.assertEqual(top["quote"], materials[0]["content"][top["start"]:top["end"]])
+        self.assertGreater(top["semantic_score"], 0.9)
+
+        # Fallback when embedder is absent
+        fb_resp = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "gate-fb",
+                "method": "tools/call",
+                "params": {
+                    "name": "factcircuit_gate_evidence",
+                    "arguments": {
+                        "claim": "台灣高鐵宣布調漲票價 30%",
+                        "materials": materials,
+                        "as_of": "2026-06-01T00:00:00Z",
+                        "min_score": 0.2,
+                    },
+                },
+            }
+        )
+        fb_data = json.loads(fb_resp.body)["result"]["structuredContent"]
+        self.assertEqual("lexical_fallback", fb_data["scoring_backend"])
+        self.assertIsNotNone(fb_data["ai_fallback_reason"])
+        self.assertGreaterEqual(fb_data["kept_count"], 1)
+
+    def test_kv_trace_store_and_mcp_resources(self):
+        kv = InMemoryKVStore()
+        sample_report = {
+            "target": {"id": "c1", "text": "Northstar cut 30% of staff."},
+            "fact_status": "contradicted",
+            "stop_reason": "settled",
+        }
+
+        # Save trace
+        save_resp = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "kv-save",
+                "method": "tools/call",
+                "params": {
+                    "name": "factcircuit_trace_store",
+                    "arguments": {
+                        "action": "save",
+                        "trace_id": "demo-trace-001",
+                        "report": sample_report,
+                        "tags": ["demo", "audit"],
+                    },
+                },
+            },
+            kv_store=kv,
+        )
+        save_data = json.loads(save_resp.body)["result"]["structuredContent"]
+        self.assertEqual("demo-trace-001", save_data["trace_id"])
+        self.assertEqual("factcircuit://traces/demo-trace-001", save_data["resource_uri"])
+        self.assertEqual("contradicted", save_data["metadata"]["verdict"])
+
+        # List traces via tool
+        list_resp = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "kv-list",
+                "method": "tools/call",
+                "params": {"name": "factcircuit_trace_store", "arguments": {"action": "list"}},
+            },
+            kv_store=kv,
+        )
+        list_data = json.loads(list_resp.body)["result"]["structuredContent"]
+        self.assertEqual(1, len(list_data["traces"]))
+        self.assertEqual("demo-trace-001", list_data["traces"][0]["trace_id"])
+
+        # MCP resources/templates/list, resources/list, resources/read
+        tpl_resp = _post_mcp({"jsonrpc": "2.0", "id": "r-tpl", "method": "resources/templates/list"}, kv_store=kv)
+        tpls = json.loads(tpl_resp.body)["result"]["resourceTemplates"]
+        self.assertEqual("factcircuit://traces/{trace_id}", tpls[0]["uriTemplate"])
+
+        res_list = _post_mcp({"jsonrpc": "2.0", "id": "r-list", "method": "resources/list"}, kv_store=kv)
+        uris = [r["uri"] for r in json.loads(res_list.body)["result"]["resources"]]
+        self.assertIn("factcircuit://server/info", uris)
+        self.assertIn("factcircuit://traces/demo-trace-001", uris)
+
+        res_read = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "r-read",
+                "method": "resources/read",
+                "params": {"uri": "factcircuit://traces/demo-trace-001"},
+            },
+            kv_store=kv,
+        )
+        contents = json.loads(res_read.body)["result"]["contents"]
+        loaded = json.loads(contents[0]["text"])
+        self.assertEqual("contradicted", loaded["report"]["fact_status"])
+
+        info_read = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "r-info",
+                "method": "resources/read",
+                "params": {"uri": "factcircuit://server/info"},
+            },
+            kv_store=kv,
+        )
+        info_json = json.loads(json.loads(info_read.body)["result"]["contents"][0]["text"])
+        self.assertTrue(info_json["capabilities"]["kv_trace_store_bound"])
+
+        # Delete trace
+        del_resp = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "kv-del",
+                "method": "tools/call",
+                "params": {"name": "factcircuit_trace_store", "arguments": {"action": "delete", "trace_id": "demo-trace-001"}},
+            },
+            kv_store=kv,
+        )
+        self.assertFalse(json.loads(del_resp.body)["result"]["isError"])
+
+        # Missing KV binding fails cleanly with isError: true
+        no_kv_resp = _post_mcp(
+            {
+                "jsonrpc": "2.0",
+                "id": "kv-none",
+                "method": "tools/call",
+                "params": {"name": "factcircuit_trace_store", "arguments": {"action": "list"}},
+            }
+        )
+        self.assertTrue(json.loads(no_kv_resp.body)["result"]["isError"])
 
 
 if __name__ == "__main__":

@@ -42,23 +42,35 @@ deterministic).
 | `factcircuit_early_risk` | `newsverify.early_risk.build_packet` / `_validate_response` | Build a cutoff-isolated origin passage packet (English & CJK) with exact offsets, and optionally validate an assessment against provenance invariants. |
 | `factcircuit_cofacts_lookup` | `factcircuit.web_tools.cofacts_lookup` | Query Cofacts public GraphQL API for community fact-checks and emit FactCircuit-ready `MaterialVersion` snapshots (with optional `as_of` cutoff filtering). |
 | `factcircuit_fetch_snapshot` | `factcircuit.web_tools.fetch_url_snapshot` | Safely fetch a public HTTP(S) URL with SSRF protection, bounded redirects, URL canonicalization, HTML text/link extraction, SHA-256 hash, and fail-closed `unreadable` handling. |
+| `factcircuit_gate_evidence` | `factcircuit.p2_features.gate_evidence` | Filter and rank passages from long snapshots via Cloudflare Workers AI `@cf/baai/bge-m3` + entity/lexical hybrid scoring (with transparent lexical fallback), cutoff exclusion, and exact offsets. |
+| `factcircuit_trace_store` | `factcircuit.p2_features.trace_store_action` | Save, get, list, or delete FactCircuit audit traces in Cloudflare KV (`TRACE_STORE` binding) with SHA-256 integrity hashes and TTL. |
 | `factcircuit_demo` | `newsverify.trace_demo.run_demo` / `demo.json` | Zero-input synthetic walkthrough (`mode`: `"trace"` or `"policy"`). |
 
-## Exposed MCP Prompts
+## Exposed MCP Prompts & Resources
 
-The server also exposes `prompts/list` and `prompts/get` to guide MCP clients
-through structured verification loops:
+The server exposes `prompts/list` + `prompts/get` for guided workflows and
+`resources/list` + `resources/templates/list` + `resources/read` for reading
+persisted audit traces:
 
 | Prompt | Arguments | Purpose |
 | --- | --- | --- |
-| `verify_news_claim` | `claim` (required), `source_url`, `as_of` | 3-node claim decomposition → Cofacts lookup & URL snapshot capture → FactCircuit provenance/independence audit. |
+| `verify_news_claim` | `claim` (required), `source_url`, `as_of` | 3-node claim decomposition → Cofacts lookup & URL snapshot capture → bge-m3 gating → FactCircuit provenance audit → optional KV archival. |
 | `audit_early_risk` | `claim` (required), `as_of` (required), `source_url` | Cutoff-isolated origin passage extraction → assessment → deterministic invariant validation via `factcircuit_early_risk`. |
 
-## Security & Environment Configuration
+| Resource URI / Template | Description |
+| --- | --- |
+| `factcircuit://server/info` | Runtime metadata, active Workers AI / KV bindings, tools, and prompts. |
+| `factcircuit://traces/{trace_id}` | Immutable JSON audit trace persisted in Cloudflare KV via `factcircuit_trace_store`. |
+
+## Security, Bindings & Environment Configuration
 
 By default, authentication is **disabled** (`AUTH_MODE = "none"` in
 `wrangler.jsonc`) so Gemini or MCP Inspector can connect immediately without
 OAuth or token setup. Never commit secrets to `wrangler.jsonc` or source code.
+
+`wrangler.jsonc` declares two Cloudflare bindings without hardcoded account IDs:
+- `AI` (`"ai": { "binding": "AI" }`) for Workers AI `@cf/baai/bge-m3`.
+- `TRACE_STORE` (`"kv_namespaces": [{ "binding": "TRACE_STORE" }]`) using Wrangler automatic resource provisioning.
 
 | Variable / Secret | Default | Description |
 | --- | --- | --- |
@@ -67,6 +79,8 @@ OAuth or token setup. Never commit secrets to `wrangler.jsonc` or source code.
 | `CORS_ALLOWED_ORIGINS` (var) | `"*"` | `"*"` or comma-separated allowlist (e.g. `https://gemini.google.com`). |
 | `MAX_REQUEST_BYTES` (var) | `"1048576"` | Maximum POST body size in bytes (1 MiB default; returns `413` if exceeded). |
 | `COFACTS_API_URL` (var) | `https://api.cofacts.tw/graphql` | Optional override for the Cofacts GraphQL endpoint used by `factcircuit_cofacts_lookup`. |
+| `EMBEDDING_MODEL` (var) | `@cf/baai/bge-m3` | Workers AI embedding model used by `factcircuit_gate_evidence`. |
+| `TRACE_TTL_SECONDS` (var) | `2592000` | Default KV retention TTL (30 days) for traces saved via `factcircuit_trace_store`. |
 
 To enable Bearer Token authentication later without modifying code:
 
@@ -89,9 +103,15 @@ python3 -m unittest tests/test_mcp_server.py -v
 ### 2. Start the local Cloudflare Worker
 
 Requires Node.js 20+ (Wrangler runs `node scripts/build_worker.mjs`
-automatically):
+automatically). Use `--local` when developing offline without a Cloudflare
+login (KV runs locally; `factcircuit_gate_evidence` falls back transparently to
+lexical hybrid scoring):
 
 ```bash
+# Offline local mode (no Cloudflare login required)
+npx wrangler dev --local --port 8787
+
+# With remote Workers AI bge-m3 binding (requires `npx wrangler login`)
 npx wrangler dev --port 8787
 ```
 

@@ -60,3 +60,30 @@ Every case requires a `usage` object with those same three resource keys. Counts
 All ratio metrics include numerator, denominator and a 95% Wilson reference interval. Zero denominators return `null`. Main CA and ECE require probabilities for every target. Any missing main metric makes the experimental aggregate `null`; weights are not renormalized.
 
 `compare` resamples whole event groups jointly for both systems, reassigning cloned target IDs and graph anchors to preserve fixed-case semantics in each draw. Intervals are exploratory percentile intervals. If any draw makes a metric undefined, that interval is unavailable and valid draw counts are reported. With one event, all cluster intervals are unavailable. Do not interpret these intervals as simultaneous proof that seven endpoints improved.
+
+## Importing External Benchmarks (FakeNewsNet & Cofacts OpenData)
+
+Use `scripts/import_benchmark.py` (standard library only; excluded from the Cloudflare Worker bundle) to convert public FakeNewsNet CSVs or Cofacts OpenData dumps into validated `evaluation_gold.json` bundles with leak-free, event-grouped `train`/`dev`/`test` splits and SHA-256 manifests:
+
+```bash
+# FakeNewsNet (politifact_fake.csv, politifact_real.csv, gossipcop_*.csv)
+python3 scripts/import_benchmark.py fakenewsnet \
+  --dataset-dir /path/to/FakeNewsNet/dataset \
+  --output-dir runs/benchmark-fakenewsnet \
+  --as-of 2020-01-01T00:00:00Z \
+  --split-ratios 0.7,0.15,0.15 --seed 0
+
+# Cofacts OpenData (articles.csv, article_replies.csv, replies.csv, optional reply_hyperlinks.csv)
+python3 scripts/import_benchmark.py cofacts \
+  --data-dir /path/to/cofacts-opendata \
+  --output-dir runs/benchmark-cofacts \
+  --as-of 2025-12-31T23:59:59Z \
+  --min-positive-feedback 1 \
+  --split-ratios 0.7,0.15,0.15 --seed 0
+
+# Validate any evaluation_gold.json against newsverify.evaluation.evaluate
+python3 scripts/import_benchmark.py validate runs/benchmark-cofacts/evaluation_gold.json
+```
+
+Generated gold files can be scored directly with `python3 -m factcircuit score`, `python3 -m factcircuit compare`, or the `factcircuit_score` / `factcircuit_compare` MCP tools.
+

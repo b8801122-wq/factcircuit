@@ -80,8 +80,8 @@
     },
     {
       "path": "docs/EVALUATION_SCHEMA.md",
-      "bytes": 4795,
-      "sha256": "f03e6bb6b5ebe859dc675b881bd201eb3355b056964be60901857e5ad11efb98"
+      "bytes": 6128,
+      "sha256": "fcb8b75f369242fc38c8d60147cac8d2b721f6a5599101fdbd4417665bb5c6c4"
     },
     {
       "path": "docs/FACTCIRCUIT_SPEC.md",
@@ -3369,6 +3369,11 @@
       "sha256": "8b0b57249e331670a16d1c00b1bb7a96e12fc30908566f5136c3ac642f428a2e"
     },
     {
+      "path": "scripts/import_benchmark.py",
+      "bytes": 25936,
+      "sha256": "01f63ffbea5abc0e058a1ae851dc46057be4f0244c745c9dae740fa89ff60073"
+    },
+    {
       "path": "scripts/release_manifest.py",
       "bytes": 2133,
       "sha256": "01f16e86bc3c813d2726082f225ec10383c542a297677d94856ae4564ba60508"
@@ -3462,6 +3467,11 @@
       "path": "tests/test_historical_news_eval.py",
       "bytes": 13481,
       "sha256": "f4a19c6c9565f829df9423abb40d4a49e74e98c5827e24347cdbb366d1e8b4bd"
+    },
+    {
+      "path": "tests/test_import_benchmark.py",
+      "bytes": 13915,
+      "sha256": "546ccad8f808e7d27f9ddcc2ebf9e8d1a1abd0bf08562c3854dfe32e635b9e82"
     },
     {
       "path": "tests/test_incremental_double_loop.py",

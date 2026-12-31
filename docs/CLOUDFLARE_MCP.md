@@ -28,7 +28,9 @@ running natively on **Cloudflare Python Workers** via **Streamable HTTP**
 
 Every tool declares explicit JSON Schema `inputSchema` and `outputSchema`,
 returns both `structuredContent` and JSON-serialized `content` text, and is
-marked read-only and idempotent (`openWorldHint: false`).
+marked read-only (`factcircuit_cofacts_lookup` and `factcircuit_fetch_snapshot`
+are marked `openWorldHint: true`; the remaining 7 tools are offline and
+deterministic).
 
 | Tool | Underlying API | Purpose |
 | --- | --- | --- |
@@ -37,8 +39,20 @@ marked read-only and idempotent (`openWorldHint: false`).
 | `factcircuit_score` | `newsverify.evaluation.evaluate` | Score predictions against adjudicated `gold` (`VP`, `FR`, `TR`, `SR`, `EN`, `CA`, `HFAR`, 95% Wilson CIs, `NVScore`). |
 | `factcircuit_compare` | `newsverify.comparison.compare` | Paired event-cluster bootstrap comparison between `baseline` and `candidate` runs under equal budgets. |
 | `factcircuit_benchmark` | `newsverify.cli.benchmark` | Run a multi-case policy suite comparing multi-round vs single-pass expectations. |
-| `factcircuit_early_risk` | `newsverify.early_risk.build_packet` / `_validate_response` | Build a cutoff-isolated origin passage packet with exact offsets, and optionally validate an assessment against provenance invariants. |
+| `factcircuit_early_risk` | `newsverify.early_risk.build_packet` / `_validate_response` | Build a cutoff-isolated origin passage packet (English & CJK) with exact offsets, and optionally validate an assessment against provenance invariants. |
+| `factcircuit_cofacts_lookup` | `factcircuit.web_tools.cofacts_lookup` | Query Cofacts public GraphQL API for community fact-checks and emit FactCircuit-ready `MaterialVersion` snapshots (with optional `as_of` cutoff filtering). |
+| `factcircuit_fetch_snapshot` | `factcircuit.web_tools.fetch_url_snapshot` | Safely fetch a public HTTP(S) URL with SSRF protection, bounded redirects, URL canonicalization, HTML text/link extraction, SHA-256 hash, and fail-closed `unreadable` handling. |
 | `factcircuit_demo` | `newsverify.trace_demo.run_demo` / `demo.json` | Zero-input synthetic walkthrough (`mode`: `"trace"` or `"policy"`). |
+
+## Exposed MCP Prompts
+
+The server also exposes `prompts/list` and `prompts/get` to guide MCP clients
+through structured verification loops:
+
+| Prompt | Arguments | Purpose |
+| --- | --- | --- |
+| `verify_news_claim` | `claim` (required), `source_url`, `as_of` | 3-node claim decomposition → Cofacts lookup & URL snapshot capture → FactCircuit provenance/independence audit. |
+| `audit_early_risk` | `claim` (required), `as_of` (required), `source_url` | Cutoff-isolated origin passage extraction → assessment → deterministic invariant validation via `factcircuit_early_risk`. |
 
 ## Security & Environment Configuration
 
@@ -52,6 +66,7 @@ OAuth or token setup. Never commit secrets to `wrangler.jsonc` or source code.
 | `MCP_BEARER_TOKEN` (secret) | *(unset)* | Required when `AUTH_MODE = "bearer"`; compared in constant time via `hmac.compare_digest`. Fails closed (`503`) if missing while `bearer` is enabled. |
 | `CORS_ALLOWED_ORIGINS` (var) | `"*"` | `"*"` or comma-separated allowlist (e.g. `https://gemini.google.com`). |
 | `MAX_REQUEST_BYTES` (var) | `"1048576"` | Maximum POST body size in bytes (1 MiB default; returns `413` if exceeded). |
+| `COFACTS_API_URL` (var) | `https://api.cofacts.tw/graphql` | Optional override for the Cofacts GraphQL endpoint used by `factcircuit_cofacts_lookup`. |
 
 To enable Bearer Token authentication later without modifying code:
 

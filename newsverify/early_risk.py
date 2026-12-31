@@ -91,16 +91,21 @@ def _parse_time(value: str) -> datetime:
         raise ValueError("historical timestamps must be ISO-8601") from None
 
 
+_CJK_RE = re.compile(r"[\u3400-\u9fff\uf900-\ufaff\u3040-\u30ff\uac00-\ud7af]")
+_SENTENCE_BOUNDARY_RE = re.compile(
+    r"(?:[.!?](?=\s+(?:[A-Z0-9\[(]|The\b|In\b|Source\b|Scope\b)))"
+    r"|(?:[。！？；][」』】）》”’\"]*)"
+    r"|(?:\r?\n[ \t]*\r?\n)"
+)
+
+
 def _sentence_passages(version_id: str, content: str) -> list[Passage]:
-    """Create stable exact-offset passages while tolerating PDF line wrapping."""
+    """Create stable exact-offset passages across English, CJK, and wrapped PDF text."""
     if not isinstance(content, str) or not content.strip():
         raise ValueError("source material content must be nonempty text")
-    # A sentence boundary requires punctuation followed by whitespace and a
-    # plausible next token. This keeps decimals and most initials together.
-    boundaries = [0]
-    for match in re.finditer(r"[.!?](?=\s+(?:[A-Z0-9\[(]|The\b|In\b|Source\b|Scope\b))", content):
-        boundaries.append(match.end())
-    boundaries.append(len(content))
+    # Split on Latin sentence boundaries (preserving decimals/initials),
+    # CJK full-width sentence punctuation, and explicit blank-line paragraph breaks.
+    boundaries = sorted({0, *(match.end() for match in _SENTENCE_BOUNDARY_RE.finditer(content)), len(content)})
     passages: list[Passage] = []
     for left, right in zip(boundaries, boundaries[1:]):
         raw = content[left:right]
@@ -110,9 +115,11 @@ def _sentence_passages(version_id: str, content: str) -> list[Passage]:
         if end <= start:
             continue
         text = content[start:end]
-        # Very short header fragments are joined into the next useful passage
-        # by leaving them out; they cannot establish these factual targets.
-        if len(re.sub(r"\s+", " ", text)) < 24:
+        normalized = re.sub(r"\s+", " ", text)
+        # CJK characters carry higher semantic density than Latin letters;
+        # keep the 24-char minimum for Latin text and use 8 chars for CJK text.
+        min_length = 8 if _CJK_RE.search(normalized) else 24
+        if len(normalized) < min_length:
             continue
         passages.append(Passage(f"p{len(passages) + 1:03d}", version_id, start, end, text))
     if not passages:
